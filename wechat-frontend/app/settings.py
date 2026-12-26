@@ -80,19 +80,23 @@ class Settings:
         return {k: v for k, v in data.items() if not str(k).startswith("_")}
 
     def load_ui(self) -> Dict[str, Any]:
-        return _read_json(
-            self.ui_config_file,
-            {
-                "theme": "dark",
-                "refresh_interval_ms": 2500,
-                "pinned": [],
-                "hidden": [],
-                "show_avatars": True,
-                "show_unread_only": False,
-                "density": "comfortable",
-                "session_kinds": ["chatroom", "private", "friend", "official", "stranger"],
-            },
-        )
+        defaults: Dict[str, Any] = {
+            "theme": "dark",
+            "refresh_interval_ms": 2500,
+            "pinned": [],
+            "hidden": [],
+            "show_avatars": True,
+            "show_unread_only": False,
+            "density": "comfortable",
+            "session_kinds": ["chatroom", "private", "friend", "official", "stranger"],
+            "hide_dock_on_close": True,
+        }
+        saved = _read_json(self.ui_config_file, {})
+        if not isinstance(saved, dict):
+            return defaults
+        merged = dict(defaults)
+        merged.update(saved)
+        return merged
 
     def save_ui(self, data: Dict[str, Any]) -> Dict[str, Any]:
         self.ui_config_file.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +109,7 @@ class Settings:
             "show_unread_only",
             "density",
             "session_kinds",
+            "hide_dock_on_close",
         }
         cur = self.load_ui()
         for k, v in data.items():

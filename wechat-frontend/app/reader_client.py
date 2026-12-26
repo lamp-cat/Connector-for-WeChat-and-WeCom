@@ -90,7 +90,9 @@ class SourceReader:
 
     async def stop(self):
         from .sources.wecom import wecom
+        from .sources.qq import qq
         await wecom.stop()
+        await qq.stop()
         await personal_reader.stop()
 
     async def get_json(self, path, params=None):

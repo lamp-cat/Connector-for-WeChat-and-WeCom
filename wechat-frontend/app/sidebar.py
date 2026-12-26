@@ -174,8 +174,8 @@ async def summarize_chat(reader: ReaderClient, chat: str, n: int = 100, days: Op
         context = await build_context(reader, chat, n, max_n=200, since=since, text_cap=300)
     except ReaderError as e:
         return {"error": f"failed to load messages: {e.detail}", "status": e.status}
-    is_group = chat.endswith("@chatroom")
-    unknown = getattr(reader, "source", "") == "wecom"
+    is_group = chat.endswith("@chatroom") or chat.startswith("group:")
+    unknown = getattr(reader, "source", "") == "wecom" or all(m.get("role") == "unknown" for m in context)
     label = name or chat
     user = (
         f"会话：{label}（{'类型未知' if unknown else '群聊' if is_group else '私聊'}）\n"

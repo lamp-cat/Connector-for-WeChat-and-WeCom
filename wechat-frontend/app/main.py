@@ -31,7 +31,7 @@ log = logging.getLogger("wechat-frontend")
 app = FastAPI(
     title="微信/企微连接器 Gateway",
     description="Receive-only gateway over local wechat-realtime-reader. No send path.",
-    version="2.0.3-dev",
+    version="2.1.0-dev",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -345,6 +345,7 @@ class UIConfigUpdate(BaseModel):
     show_unread_only: Optional[bool] = None
     density: Optional[str] = None
     session_kinds: Optional[List[str]] = None
+    hide_dock_on_close: Optional[bool] = None
 
 
 @app.put("/api/ui-config", dependencies=[Depends(require_auth)])
@@ -374,7 +375,7 @@ def _ai_result(result: Dict[str, Any]):
 async def get_active_chat(top: int = Query(5, ge=1, le=20)):
     """Read-only estimate of the most recently opened chat (newest last_clear_unread_timestamp)."""
     try:
-        if registry.selected() == "wecom":
+        if registry.selected() in ("wecom", "qq"):
             return await registry.fixed().get_json("/api/active-chat", {"top": top})
         adapter = registry.fixed("personal")
         account_id = registry.account(await adapter.get_json("/api/status"))
@@ -443,7 +444,7 @@ async def assets(path: str, request: Request, authorization: Optional[str] = Hea
     target = (STATIC_DIR / path).resolve()
     if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
         raise HTTPException(404, "not found")
-    return FileResponse(target)
+    return FileResponse(target, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/static/{path:path}")

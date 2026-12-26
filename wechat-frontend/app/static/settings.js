@@ -59,6 +59,44 @@
     try { document.execCommand("copy"); } finally { ta.remove(); }
   }
 
+  // ---------------------------------------------------------------- window / dock
+  function renderWindowBehavior(u) {
+    const on = u && u.hide_dock_on_close !== undefined ? !!u.hide_dock_on_close : true;
+    const cb = $("hideDockOnClose");
+    if (cb) cb.checked = on;
+    const b = $("dockBadge");
+    if (b) {
+      b.textContent = on ? "关闭后隐藏 Dock" : "常驻 Dock";
+      b.className = "badge" + (on ? " ok" : "");
+    }
+  }
+
+  async function loadWindowBehavior() {
+    const u = await api("GET", "/api/ui-config");
+    renderWindowBehavior(u);
+    const on = u && u.hide_dock_on_close !== undefined ? !!u.hide_dock_on_close : true;
+    try {
+      window.webkit?.messageHandlers?.wfSetup?.postMessage(on ? "dock_hide:1" : "dock_hide:0");
+    } catch (_) {}
+  }
+
+  async function saveWindowBehavior() {
+    const on = !!$("hideDockOnClose").checked;
+    try {
+      const u = await api("PUT", "/api/ui-config", { hide_dock_on_close: on });
+      renderWindowBehavior(u);
+      try {
+        window.webkit?.messageHandlers?.wfSetup?.postMessage(on ? "dock_hide:1" : "dock_hide:0");
+      } catch (_) {}
+      say("windowMsg", on
+        ? "✅ 已开启：点击主窗口左上角红叉后将隐藏 Dock 图标，仅在右上角菜单栏显示。"
+        : "✅ 已关闭：关闭窗口后仍保留 Dock 图标。", "ok");
+    } catch (e) {
+      say("windowMsg", "保存失败：" + e.message, "err");
+      loadWindowBehavior().catch(() => {});
+    }
+  }
+
   // ---------------------------------------------------------------- AI
   function currentModel() {
     return ($("modelInput").value.trim() || $("modelSelect").value || "").trim();
@@ -205,26 +243,34 @@
   async function loadSource() {
     const s = await api("GET", "/api/source");
     const enterprise = s.source === "wecom";
+    const isQQ = s.source === "qq";
+    const snapshotMode = enterprise || isQQ;
     sourceConfigured = !!s.source_config;
-    $("btnRecapture").textContent = enterprise ? "首次连接企业微信…" : "重新抓取密钥…";
-    $("btnWecomAllow").classList.toggle("hidden", !enterprise);
-    $("btnWecomRestore").classList.toggle("hidden", !enterprise);
+    $("btnRecapture").textContent = enterprise ? "首次连接企业微信…" : isQQ ? "一键连接 QQ…" : "重新抓取密钥…";
+    $("btnWecomAllow").textContent = isQQ ? "授权 QQ 目录" : "允许读取目录";
+    $("btnWecomRestore").textContent = isQQ ? "恢复官方 QQ" : "恢复官方企业微信";
+    $("btnWecomAllow").classList.toggle("hidden", !snapshotMode);
+    $("btnWecomRestore").classList.toggle("hidden", !snapshotMode);
     $("btnRecapture").closest("section").querySelector(".muted.tiny").textContent = enterprise
       ? "企业微信连接会先验证本机三库快照并尝试恢复钥匙串密钥。若系统保护阻止连接，App 内的首次连接引导可准备临时副本；正常退出客户端后才启动副本。官方安装和 SIP 保持不变。"
+      : isQQ
+      ? "点击「一键连接 QQ…」将在 App 内一条龙完成：自动申请 QQ 目录读取权限 → 建立本地只读镜像 → 复用或通过临时副本捕获一次密钥并存入钥匙串 → 自动恢复官方 QQ。无需手动配置 Python 或系统路径，官方安装和 SIP 保持不变。"
       : "个人微信日常启动复用已保存密钥；验证失败时，在 App 内按步骤正常退出微信并使用临时副本重新取钥。官方安装和 SIP 保持不变。";
     const rows = [
-      [enterprise ? "企业账号" : "微信账号", s.wxid || "未配置"],
-      ["数据目录", enterprise ? "当前账号三库独立快照" : (s.db_base_path || "—") + (s.db_dir_exists ? "  ✓" : "  ✗ 不存在")],
-      ["客户端版本", s.wechat_version || (enterprise ? "待实机确认" : "未找到 /Applications/WeChat.app")],
+      [enterprise ? "企业账号" : isQQ ? "QQ 账号" : "微信账号", s.wxid || "未配置"],
+      ["数据目录", enterprise ? "当前账号三库独立快照" : isQQ ? "当前账号 QQNT 独立快照" : (s.db_base_path || "—") + (s.db_dir_exists ? "  ✓" : "  ✗ 不存在")],
+      ["客户端版本", s.wechat_version || (enterprise ? "待实机确认" : isQQ ? "未找到 /Applications/QQ.app" : "未找到 /Applications/WeChat.app")],
       ["客户端运行", s.wechat_running ? "运行中" : "未运行"],
       ["数据库密钥", s.keys_entries ? `${s.keys_entries} 个库已配置` : "未配置"],
       ["图片密钥", s.image_key ? "已配置" : "未配置"],
       ["读取服务", s.reader + (s.reader_status && s.reader_status.error ? "  ✗ " + s.reader_status.error : "  ✓")],
       ["数据新鲜度", fmtFresh(s.reader_status && s.reader_status.freshness)],
     ];
-    if (enterprise) {
+    if (snapshotMode) {
       rows.push(["连接状态", (s.reader_status.connection || {}).title || "等待连接"]);
-      rows.push(["能力说明", "支持会话、消息、搜索、分页、MCP、归档；群类型、本人身份、成员和媒体尚未确认。"]);
+      rows.push(["能力说明", isQQ
+        ? "支持群聊/私聊会话、消息、搜索、分页、群成员、MCP、归档；暂未接入媒体本体。"
+        : "支持会话、消息、搜索、分页、MCP、归档；群类型、本人身份、成员和媒体尚未确认。"]);
       rows.push(["密钥保存", s.config_dir]);
     }
     const dl = $("srcList"); dl.innerHTML = "";
@@ -233,7 +279,7 @@
       const dd = document.createElement("dd"); dd.textContent = v;
       dl.append(dt, dd);
     }
-    const ok = enterprise ? !!s.reader_status.ready : s.source_config && s.db_dir_exists && s.keys_entries > 0 && !(s.reader_status && s.reader_status.error);
+    const ok = snapshotMode ? !!s.reader_status.ready : s.source_config && s.db_dir_exists && s.keys_entries > 0 && !(s.reader_status && s.reader_status.error);
     $("srcBadge").textContent = ok ? "已连接" : "需处理";
     $("srcBadge").className = "badge " + (ok ? "ok" : "bad");
   }
@@ -244,15 +290,16 @@
       const r = await api("POST", "/api/keys/doctor");
       $("doctorOut").textContent = r.output || "";
       $("doctorOut").classList.remove("hidden");
-      const how = r.doctor === "wecom_snapshot" ? "三库快照完整性验证" : r.doctor === "ran" ? "逐库校验" : "以读取服务实时同步状态判断";
-      say("srcMsg", r.ok ? `✅ 密钥有效（${how}），无需重新抓取。` : "❌ 验证未通过（见下方输出）。若刚升级过微信，可点「重新抓取密钥…」。", r.ok ? "ok" : "err");
+      const how = r.doctor === "wecom_snapshot" ? "三库快照完整性验证" : r.doctor === "qq_snapshot" ? "QQ 数据库快照完整性验证" : r.doctor === "ran" ? "逐库校验" : "以读取服务实时同步状态判断";
+      say("srcMsg", r.ok ? `✅ 密钥有效（${how}），无需重新抓取。` : "❌ 验证未通过（见下方输出）。若刚升级过客户端，可点「重新抓取密钥…」。", r.ok ? "ok" : "err");
     } catch (e) { say("srcMsg", "验证失败：" + e.message, "err"); }
   }
 
   async function recapture() {
-    if (window.ChatSource.source === "wecom") {
+    if (window.ChatSource.source === "wecom" || window.ChatSource.source === "qq") {
+      const op = window.ChatSource.source === "qq" ? "qq_connect" : "wecom_connect";
       if (window.webkit?.messageHandlers?.wfSetup) {
-        window.webkit.messageHandlers.wfSetup.postMessage("wecom_connect");
+        window.webkit.messageHandlers.wfSetup.postMessage(op);
       } else {
         say("srcMsg", "请在统一版 macOS App 内完成首次连接；已连接账号可在此查询。", "err");
       }
@@ -276,6 +323,7 @@
   }
 
   // ---------------------------------------------------------------- wire
+  if ($("hideDockOnClose")) $("hideDockOnClose").addEventListener("change", saveWindowBehavior);
   $("preset").addEventListener("change", () => { if ($("preset").value) $("baseUrl").value = $("preset").value; });
   $("toggleKey").addEventListener("click", () => { const i = $("apiKey"); i.type = i.type === "password" ? "text" : "password"; });
   $("modelSelect").addEventListener("change", () => { if ($("modelSelect").value) $("modelInput").value = ""; });
@@ -290,15 +338,18 @@
   $("btnDoctor").addEventListener("click", () => busy("btnDoctor", doctor));
   $("btnRecapture").addEventListener("click", recapture);
   $("btnWecomAllow").onclick = () => {
-    if (window.webkit?.messageHandlers?.wfSetup) window.webkit.messageHandlers.wfSetup.postMessage("wecom_allow");
+    const op = window.ChatSource.source === "qq" ? "qq_allow" : "wecom_allow";
+    if (window.webkit?.messageHandlers?.wfSetup) window.webkit.messageHandlers.wfSetup.postMessage(op);
     else say("srcMsg", "请在 macOS App 内允许读取目录。", "err");
   };
   $("btnWecomRestore").onclick = () => {
-    if (window.webkit?.messageHandlers?.wfSetup) window.webkit.messageHandlers.wfSetup.postMessage("wecom_restore");
+    const op = window.ChatSource.source === "qq" ? "qq_restore" : "wecom_restore";
+    if (window.webkit?.messageHandlers?.wfSetup) window.webkit.messageHandlers.wfSetup.postMessage(op);
     else say("srcMsg", "请在 macOS App 内恢复官方客户端。", "err");
   };
   window.addEventListener("chat-source-change", () => location.reload());
 
+  loadWindowBehavior().catch((e) => say("windowMsg", e.message, "err"));
   loadAI().catch((e) => say("aiMsg", e.message, "err"));
   loadToken().catch((e) => say("authMsg", e.message, "err"));
   loadSource().catch((e) => say("srcMsg", e.message, "err"));

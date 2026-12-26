@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import agent_register as ar
 from .config_api import READER_BIN, READER_CFG_DIR
+from .qq_agent_register import implementation as qq_ar
 from .settings import settings
 from .sources.registry import selected, config
 from .wecom_agent_register import implementation as wecom_ar
@@ -32,6 +33,14 @@ def _cfg() -> str:
     return str(READER_CFG_DIR)
 
 
+def _impl(source: str):
+    if source == "wecom":
+        return wecom_ar
+    if source == "qq":
+        return qq_ar
+    return ar
+
+
 class AgentAction(BaseModel):
     action: str = Field(pattern="^(register|unregister)$")
     tools: Optional[List[str]] = None
@@ -39,41 +48,52 @@ class AgentAction(BaseModel):
 
 @router.get("/api/agents")
 async def agents_status():
-    impl = wecom_ar if selected() == "wecom" else ar
+    source = selected()
+    impl = _impl(source)
     st = await asyncio.to_thread(impl.status, _bin(), _cfg())
-    st["reader_bin_exists"] = True if selected() == "wecom" else READER_BIN.is_file()
-    st["source"] = selected()
-    st["mcp_enabled"] = config()["mcp"][selected()]
+    st["reader_bin_exists"] = True if source in ("wecom", "qq") else READER_BIN.is_file()
+    st["source"] = source
+    st["mcp_enabled"] = config()["mcp"][source]
     return st
 
 
 @router.post("/api/agents")
 async def agents_action(body: AgentAction):
     source = selected()
-    if source == "wecom" and body.action == "register" and not config()["mcp"]["wecom"]:
-        raise HTTPException(409, "请先单独开启企业微信 MCP 授权")
+    if source in ("wecom", "qq") and body.action == "register" and not config()["mcp"][source]:
+        label = "QQ" if source == "qq" else "企业微信"
+        raise HTTPException(409, f"请先单独开启{label} MCP 授权")
     valid = {t["id"] for t in ar.tool_specs()}
     tools = [t for t in (body.tools or []) if t in valid] or None
     if body.tools and not tools:
         raise HTTPException(400, "unknown tool id")
-    impl = wecom_ar if source == "wecom" else ar
+    impl = _impl(source)
     fn = impl.register if body.action == "register" else impl.unregister
     results = await asyncio.to_thread(fn, _bin(), _cfg(), tools)
     st = await asyncio.to_thread(impl.status, _bin(), _cfg())
-    st["reader_bin_exists"] = True if source == "wecom" else READER_BIN.is_file()
+    st["reader_bin_exists"] = True if source in ("wecom", "qq") else READER_BIN.is_file()
     return {"ok": all(r.get("result") != "error" for r in results), "results": results, "status": st}
 
 
 @router.get("/api/mcp-info")
 async def mcp_info():
-    if selected() == "wecom":
-        entry = wecom_ar.server_entry(_bin(), _cfg())
-        return {"source": "wecom", "server_name": "wecom-reader", "enabled": config()["mcp"]["wecom"], "receive_only": True,
-                "stdio": {**entry, "note": "固定读取企业微信；凭据仅从本机 0600 文件读取。"},
-                "http": {"url": f"http://127.0.0.1:{settings.bind_port}/mcp/wecom",
-                         "auth": "Authorization: Bearer <企业微信 MCP 专用令牌>",
-                         "token_file": str(mcp_api.token_file())},
-                "tools": list(mcp_api.ROUTES)}
+    source = selected()
+    if source in ("wecom", "qq"):
+        meta = mcp_api.SOURCE_META[source]
+        entry = _impl(source).server_entry(_bin(), _cfg())
+        return {
+            "source": source,
+            "server_name": meta["server"],
+            "enabled": config()["mcp"][source],
+            "receive_only": True,
+            "stdio": {**entry, "note": f"固定读取{meta['label']}；凭据仅从本机 0600 文件读取。"},
+            "http": {
+                "url": f"http://127.0.0.1:{settings.bind_port}/mcp/{source}",
+                "auth": f"Authorization: Bearer <{meta['label']} MCP 专用令牌>",
+                "token_file": str(mcp_api.token_file(source)),
+            },
+            "tools": list(mcp_api.ROUTES),
+        }
     return {
         "source": "personal", "server_name": "wechat-reader",
         "receive_only": True,
@@ -93,7 +113,8 @@ class Reveal(BaseModel):
 
 @router.post("/api/mcp-info/token")
 async def mcp_token(body: Reveal, response: Response):
-    tok = mcp_api.credential() if selected() == "wecom" else settings.reader_token
+    source = selected()
+    tok = mcp_api.credential(source) if source in ("wecom", "qq") else settings.reader_token
     if not tok:
         raise HTTPException(404, "reader token not created yet")
     response.headers["Cache-Control"] = "no-store"
@@ -102,6 +123,7 @@ async def mcp_token(body: Reveal, response: Response):
 
 @router.put("/api/mcp/access")
 async def mcp_access(body: mcp_api.Access):
-    if selected() != "wecom":
-        raise HTTPException(400, "个人微信保留已有读取器授权；此开关仅用于企业微信")
-    return await mcp_api.set_access(body)
+    source = selected()
+    if source not in ("wecom", "qq"):
+        raise HTTPException(400, "个人微信保留已有读取器授权；此开关仅用于企业微信或 QQ")
+    return await mcp_api.set_access(body, source=source)

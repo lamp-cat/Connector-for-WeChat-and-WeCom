@@ -327,6 +327,24 @@ def _wechat_running() -> bool:
         return False
 
 
+def _qq_version() -> Optional[str]:
+    try:
+        with open(Path("/Applications/QQ.app/Contents/Info.plist"), "rb") as f:
+            info = plistlib.load(f)
+        return f"{info.get('CFBundleShortVersionString')} ({info.get('CFBundleVersion')})"
+    except Exception:
+        return None
+
+
+def _qq_running() -> bool:
+    try:
+        r = subprocess.run(["/usr/bin/pgrep", "-f", "/Applications/QQ.app/Contents/MacOS/QQ"],
+                           capture_output=True, timeout=3)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 @router.get("/api/source")
 async def source_info(request: Request):
     from .reader_client import reader  # local import to avoid cycles
@@ -341,6 +359,16 @@ async def source_info(request: Request):
                 "reader": "本机管道 · 企业微信快照引擎", "reader_status": {**st, "connection": wecom.state},
                 "wechat_running": wecom.state.get("code") != "client_missing",
                 "wechat_version": None, "image_key": False, "capabilities": st.get("capabilities")}
+    if selected() == "qq":
+        from .sources.qq import qq
+        await qq.start()
+        st = await qq.get_json("/api/status")
+        return {"source": "qq", "wxid": st.get("account_id"), "source_config": bool(st.get("account_id")),
+                "db_dir_exists": st.get("ready"), "keys_entries": 1 if st.get("ready") else 0,
+                "config_dir": "系统钥匙串 · local.QQCompanion.database",
+                "reader": "本机引擎 · QQNT 快照引擎", "reader_status": {**st, "connection": qq.state},
+                "wechat_running": _qq_running(),
+                "wechat_version": _qq_version(), "image_key": False, "capabilities": st.get("capabilities")}
 
     src: Dict[str, Any] = {}
     try:
@@ -387,6 +415,10 @@ async def keys_doctor():
         st = await reader.get_json("/api/status")
         return {"ok": bool(st.get("ready")), "doctor": "wecom_snapshot",
                 "output": "企业微信三库快照已通过完整性校验" if st.get("ready") else "企业微信尚未生成已验证快照"}
+    if selected() == "qq":
+        st = await reader.get_json("/api/status")
+        return {"ok": bool(st.get("ready")), "doctor": "qq_snapshot",
+                "output": "QQ 数据库快照已通过完整性校验" if st.get("ready") else "QQ 尚未生成已验证快照"}
 
     fresh: Optional[bool] = None
     lag = None
@@ -425,8 +457,8 @@ async def keys_recapture(request: Request):
     # Hint for the front-end: if the App bridge is present it should call wfSetup instead.
     # This endpoint remains for browser / Terminal fallback.
     from .sources.registry import selected
-    if selected() == "wecom":
-        raise HTTPException(409, "请在统一版 App 内使用企业微信连接引导")
+    if selected() in ("wecom", "qq"):
+        raise HTTPException(409, "请在统一版 App 内使用对应客户端连接引导")
     gui = Path(os.environ.get("WF_PLATFORM_ROOT", str(HOME / "wechat-platform"))) / "setup" / "capture-gui.sh"
     # Also look next to the frontend (embedded payload layout).
     alt = Path(__file__).resolve().parent.parent.parent / "setup" / "capture-gui.sh"

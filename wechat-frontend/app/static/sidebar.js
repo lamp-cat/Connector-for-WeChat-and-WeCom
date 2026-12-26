@@ -89,7 +89,7 @@
 
   function avatarNode(username, name, cls) {
     const fallback = () => el("div", cls || "avatar", (name || username || "?").slice(0, 1));
-    if (!username || window.ChatSource.source === "wecom") return fallback();
+    if (!username || window.ChatSource.source !== "personal") return fallback();
     const img = el("img", cls || "avatar");
     img.alt = ""; img.loading = "lazy";
     img.src = "/api/avatar/" + encodeURIComponent(username) + "?source=personal";
@@ -106,6 +106,7 @@
     h.title = "";
     if (!state.following) { h.textContent = "已锁定当前会话，不再自动切换。点“已锁定”恢复跟随。"; return; }
     if (window.ChatSource.source === "wecom") { h.textContent = "企业微信：跟随最近活跃会话；手动选择可锁定。不代表当前前台窗口打开的会话。"; return; }
+    if (window.ChatSource.source === "qq") { h.textContent = "QQ：跟随最近活跃会话；手动选择可锁定。不代表当前前台窗口打开的会话。"; return; }
     h.textContent = "自动跟随“最近打开的会话”（估计值：只在会话有未读时更新，可能滞后几秒，手机上读消息也会触发）。不准时手动选会话即可锁定。";
   }
   function setFollowing(on) {
@@ -150,7 +151,7 @@
     const q = $("chatSearch").value.trim().toLowerCase();
     dd.innerHTML = "";
     if (!q && state.candidates.length) {
-      dd.append(el("div", "dd-sec", window.ChatSource.source === "wecom" ? "最近活跃（估计）" : "最近打开（估计）"));
+      dd.append(el("div", "dd-sec", window.ChatSource.source === "personal" ? "最近打开（估计）" : "最近活跃（估计）"));
       state.candidates.forEach((c) => dd.append(ddItem(c, fmtTime(c.opened_at))));
       dd.append(el("div", "dd-sec", "最近会话"));
     }
@@ -225,10 +226,10 @@
       const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40 || !box.childElementCount;
       box.innerHTML = "";
       if (!msgs.length) box.append(el("div", "muted", "暂无消息"));
-      const group = c.username.endsWith("@chatroom");
+      const group = c.username.endsWith("@chatroom") || c.username.startsWith("group:");
       msgs.forEach((m) => {
         const b = el("div", "msg" + (m.is_self ? " self" : ""));
-        const who = m.is_self ? "我" : (group || window.ChatSource.source === "wecom" ? (m.sender_name || m.sender || "") : "");
+        const who = m.is_self ? "我" : (group || window.ChatSource.source !== "personal" ? (m.sender_name || m.sender || "") : "");
         b.append(el("span", "s", [who, fmtTime(m.time)].filter(Boolean).join(" · ")));
         const txt = (m.text || "").trim() || KIND_TEXT[m.kind] || `[${m.kind || "消息"}]`;
         b.append(document.createTextNode(txt));

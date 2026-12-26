@@ -113,7 +113,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var bootNeed: (code: String, text: String)?
     var bootExtra: [String] = []
     var runner: ScriptRunner?
-    var mode: String = "boot"   // boot | capture
+    var mode: String = "boot"   // boot | capture | qq
+    let qqBridge = QQBridge()
+    var qqPendingAccount: String?
+    var qqPendingDBPath: String?
+    var hideDockOnClose: Bool = {
+        if UserDefaults.standard.object(forKey: "HideDockOnClose") == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: "HideDockOnClose")
+    }()
+    var dockMenuItem: NSMenuItem?
 
     func makeConfig() -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
@@ -125,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        _ = NSApp.setActivationPolicy(.regular)
         buildMenu(); buildStatusItem()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 720),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -139,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.contentView!.addSubview(web)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        qqBridge.tryAutoStartMirrorIfAuthorized()
         Task { await self.boot() }
     }
 
@@ -207,12 +219,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // Only take the fast path when the install in use is current (has the agent/MCP module);
         // an older install (e.g. v1.1.x source clone) goes through bootstrap, which switches to the bundled runtime.
         let current = FileManager.default.fileExists(atPath: "\(platformRoot())/wechat-frontend/app/sources/registry.py")
+            && FileManager.default.fileExists(atPath: "\(platformRoot())/wechat-frontend/app/sources/qq.py")
+            && FileManager.default.fileExists(atPath: "\(platformRoot())/setup/qq-decrypt")
         let installedVersion = (try? String(contentsOfFile: "\(platformRoot())/VERSION"))?.trimmingCharacters(in: .whitespacesAndNewlines)
         let payloadVersion = (try? String(contentsOfFile: "\(PAYLOAD)/VERSION"))?.trimmingCharacters(in: .whitespacesAndNewlines)
         if !tok.isEmpty && current && installedVersion == payloadVersion {
             let h = await httpStatus("\(BASE)/api/health", token: tok)
             let sources = await httpStatus("\(BASE)/api/sources", token: tok)
             if h == 200 && sources == 200 {
+                await self.syncWindowBehaviorFromGateway()
                 await MainActor.run {
                     self.upsertStep(id: "ready", status: "ok", text: "后台服务已就绪")
                     self.ready = true; self.load(self.pendingPath)
@@ -360,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         if health == 200 {
+            await self.syncWindowBehaviorFromGateway()
             await MainActor.run { self.ready = true; self.load(self.pendingPath) }
             DispatchQueue.global(qos: .utility).async { self.runAgentsAuto() }
         } else {
@@ -461,6 +477,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         m.addItem(withTitle: "连接器浮窗（置顶小窗）", action: #selector(togglePanel), keyEquivalent: "")
         m.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: "")
         m.addItem(.separator())
+        let dockItem = NSMenuItem(title: "关闭窗口后隐藏 Dock 图标", action: #selector(toggleHideDockOnClose), keyEquivalent: "")
+        dockItem.state = hideDockOnClose ? .on : .off
+        m.addItem(dockItem)
+        dockMenuItem = dockItem
+        m.addItem(.separator())
         m.addItem(withTitle: "重启后台服务", action: #selector(restartBackend), keyEquivalent: "")
         m.addItem(withTitle: "重新运行首次配置…", action: #selector(rerunSetup), keyEquivalent: "")
         m.addItem(.separator())
@@ -469,8 +490,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         statusItem.menu = m
     }
 
-    func showMain() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    @objc func toggleWindow() { if window.isVisible && NSApp.isActive { window.orderOut(nil) } else { showMain() } }
+    func hideMainToTrayIfNeeded() {
+        guard hideDockOnClose else { return }
+        let apply = {
+            guard !self.window.isVisible else { return }
+            if !(self.panel?.isVisible ?? false) {
+                NSApp.deactivate()
+            }
+            _ = NSApp.setActivationPolicy(.accessory)
+        }
+        DispatchQueue.main.async(execute: apply)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: apply)
+    }
+
+    func setHideDockOnClose(_ enabled: Bool, syncBackend: Bool = false) {
+        hideDockOnClose = enabled
+        UserDefaults.standard.set(enabled, forKey: "HideDockOnClose")
+        dockMenuItem?.state = enabled ? .on : .off
+        if !enabled {
+            if NSApp.activationPolicy() != .regular {
+                _ = NSApp.setActivationPolicy(.regular)
+            }
+        } else if !window.isVisible {
+            hideMainToTrayIfNeeded()
+        }
+        if syncBackend {
+            Task {
+                var req = URLRequest(url: URL(string: "\(BASE)/api/ui-config")!)
+                req.httpMethod = "PUT"
+                req.setValue("Bearer \(readToken())", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: ["hide_dock_on_close": enabled])
+                _ = try? await session.data(for: req)
+                await MainActor.run {
+                    if self.window.isVisible, self.web.url?.path == "/settings" {
+                        self.web.reload()
+                    }
+                }
+            }
+        }
+    }
+
+    func syncWindowBehaviorFromGateway() async {
+        let tok = readToken()
+        guard !tok.isEmpty else { return }
+        var req = URLRequest(url: URL(string: "\(BASE)/api/ui-config")!)
+        req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let val = obj["hide_dock_on_close"] as? Bool else { return }
+        await MainActor.run {
+            self.setHideDockOnClose(val, syncBackend: false)
+        }
+    }
+
+    @objc func toggleHideDockOnClose() {
+        setHideDockOnClose(!hideDockOnClose, syncBackend: true)
+    }
+
+    func showMain() {
+        if NSApp.activationPolicy() != .regular {
+            _ = NSApp.setActivationPolicy(.regular)
+        }
+        if NSApp.isHidden {
+            NSApp.unhide(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            self.window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+    @objc func toggleWindow() {
+        if window.isVisible && NSApp.isActive {
+            window.orderOut(nil)
+            hideMainToTrayIfNeeded()
+        } else {
+            showMain()
+        }
+    }
     @objc func openSidebarInMain() { showMain(); load("/sidebar") }
     @objc func openSettings() { showMain(); load("/settings") }
     @objc func reloadPage() { if ready { web.reload() } else { Task { await boot() } } }
@@ -502,6 +602,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                             styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
             p.title = "微信/企微连接器 · 浮窗"; p.level = .floating; p.isFloatingPanel = true
             p.hidesOnDeactivate = false
+            p.delegate = self
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             p.setFrameAutosaveName("CompanionPanel")
             if p.frame.origin == .zero, let s = NSScreen.main {
@@ -517,7 +618,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if let w = panelWeb { load("/sidebar", in: w) }
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { sender.orderOut(nil); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil)
+        if sender === window || !window.isVisible {
+            hideMainToTrayIfNeeded()
+        }
+        return false
+    }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showMain(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
 
@@ -572,9 +679,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         case "retry": ready = false; startBootstrap()
         case "capture": ready = false; startCapture()
         case "personal_setup": ready = false; startBootstrap(personal: true)
-        case "wecom_connect": firstWecomConnect()
-        case "wecom_allow": allowWecomDirectory()
-        case "wecom_restore": restoreWecom()
+        case "wecom_connect": firstClientConnect("wecom")
+        case "wecom_allow": allowClientDirectory("wecom")
+        case "wecom_restore": restoreClient("wecom")
+        case "qq_connect": startQQOneClickWizard()
+        case "qq_allow": allowQQDirectoryDirectly()
+        case "qq_restore": restoreClient("qq")
+        case "qq_wizard_continue": startQQOneClickWizard()
+        case "qq_wizard_capture": confirmAndRunQQCapture()
+        case "qq_wizard_back": ready = true; load("/settings")
+        case "dock_hide:1": setHideDockOnClose(true, syncBackend: false)
+        case "dock_hide:0": setHideDockOnClose(false, syncBackend: false)
+        case "open_qq_privacy":
+            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                NSWorkspace.shared.open(u)
+            }
         case "restart": restartBackend()
         case "open_fda":
             if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
@@ -595,8 +714,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    func wecomRequest(_ op: String, confirmed: Bool = true) async -> Bool {
-        var request = URLRequest(url: URL(string: "\(BASE)/api/wecom/connection")!)
+    func clientMeta(_ source: String) -> (label: String, bundleId: String, appPath: String, container: String) {
+        if source == "qq" {
+            return ("QQ", "com.tencent.qq", "/Applications/QQ.app", "\(HOME)/Library/Containers/com.tencent.qq/Data")
+        }
+        return ("企业微信", "com.tencent.WeWorkMac", "/Applications/企业微信.app", "\(HOME)/Library/Containers/com.tencent.WeWorkMac/Data")
+    }
+
+    func clientRequest(_ source: String, _ op: String, confirmed: Bool = true) async -> Bool {
+        var request = URLRequest(url: URL(string: "\(BASE)/api/\(source)/connection")!)
         request.httpMethod = "POST"
         request.setValue("Bearer \(readToken())", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -607,17 +733,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         } catch { return false }
     }
 
-    func firstWecomConnect() {
+    func firstClientConnect(_ source: String) {
+        let meta = clientMeta(source)
         let alert = NSAlert()
-        alert.messageText = "连接企业微信"
-        alert.informativeText = "先复制一份独立临时客户端并签名。准备完成后会再次确认是否正常退出企业微信并启动副本。原安装与 SIP 保持不变；临时客户端可能需要重新登录。"
+        alert.messageText = "连接 \(meta.label)"
+        alert.informativeText = "先复制一份独立临时客户端并签名。准备完成后会再次确认是否正常退出 \(meta.label) 并启动副本。原安装与 SIP 保持不变；临时客户端可能需要重新登录。"
         alert.addButton(withTitle: "准备临时副本"); alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task {
-            guard await wecomRequest("prepare") else { return }
+            guard await clientRequest(source, "prepare") else { return }
             for _ in 0..<600 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                var req = URLRequest(url: URL(string: "\(BASE)/api/wecom/connection")!)
+                var req = URLRequest(url: URL(string: "\(BASE)/api/\(source)/connection")!)
                 req.setValue("Bearer \(readToken())", forHTTPHeaderField: "Authorization")
                 guard let (data, _) = try? await session.data(for: req),
                       let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
@@ -625,25 +752,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     _ = await MainActor.run { self.web.reload() }; return
                 }
                 if status["runtime_ready"] as? Bool == true {
-                    await MainActor.run { self.askWecomStart() }; return
+                    await MainActor.run { self.askClientStart(source) }; return
                 }
             }
         }
     }
 
-    func askWecomStart() {
-        let alert = NSAlert(); alert.messageText = "企业微信临时副本已准备"
-        alert.informativeText = "请先保存正在编辑的内容。确认后仅请求正常退出当前企业微信；15 秒内未退出将取消启动。"
+    func askClientStart(_ source: String) {
+        let meta = clientMeta(source)
+        let alert = NSAlert(); alert.messageText = "\(meta.label) 临时副本已准备"
+        alert.informativeText = "请先保存正在编辑的内容。确认后仅请求正常退出当前 \(meta.label)；15 秒内未退出将取消启动。"
         alert.addButton(withTitle: "正常退出并连接"); alert.addButton(withTitle: "暂不启动")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        gracefulWecomQuit { success in
-            if success { Task { _ = await self.wecomRequest("start_runtime"); _ = await MainActor.run { self.web.reload() } } }
+        gracefulClientQuit(source) { success in
+            if success { Task { _ = await self.clientRequest(source, "start_runtime"); _ = await MainActor.run { self.web.reload() } } }
         }
     }
 
-    func gracefulWecomQuit(completion: @escaping (Bool) -> Void) {
+    func gracefulClientQuit(_ source: String, completion: @escaping (Bool) -> Void) {
+        let meta = clientMeta(source)
         let clients = NSWorkspace.shared.runningApplications.filter {
-            $0.bundleIdentifier == "com.tencent.WeWorkMac" || $0.localizedName == "企业微信"
+            $0.bundleIdentifier == meta.bundleId || $0.localizedName == meta.label
         }
         clients.forEach { _ = $0.terminate() }
         var checks = 0
@@ -652,32 +781,224 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if clients.allSatisfy({ $0.isTerminated }) { timer.invalidate(); completion(true) }
             else if checks >= 15 {
                 timer.invalidate(); completion(false)
-                let alert = NSAlert(); alert.messageText = "企业微信未正常退出，已取消操作"; alert.runModal()
+                let alert = NSAlert(); alert.messageText = "\(meta.label) 未正常退出，已取消操作"; alert.runModal()
             }
         }
     }
 
-    func restoreWecom() {
-        let alert = NSAlert(); alert.messageText = "恢复官方企业微信"
-        alert.informativeText = "请保存正在编辑的内容。将请求正常退出当前客户端，然后打开 /Applications 中的官方企业微信。"
+    func restoreClient(_ source: String) {
+        let meta = clientMeta(source)
+        let alert = NSAlert(); alert.messageText = "恢复官方 \(meta.label)"
+        alert.informativeText = "请保存正在编辑的内容。将请求正常退出当前客户端，然后打开 /Applications 中的官方 \(meta.label)。"
         alert.addButton(withTitle: "恢复官方客户端"); alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        gracefulWecomQuit { success in
+        gracefulClientQuit(source) { success in
             if success { Task {
-                _ = await self.wecomRequest("restored")
-                _ = await MainActor.run { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/企业微信.app")) }
+                _ = await self.clientRequest(source, "restored")
+                _ = await MainActor.run { NSWorkspace.shared.open(URL(fileURLWithPath: meta.appPath)) }
             } }
         }
     }
 
-    func allowWecomDirectory() {
+    func allowQQDirectoryDirectly() {
+        let res = qqBridge.syncMirrorOnce()
+        if res.ok {
+            UserDefaults.standard.set(true, forKey: "QQMirrorEnabled")
+            qqBridge.startBackgroundMirror()
+            Task { _ = await clientRequest("qq", "retry"); _ = await MainActor.run { self.web.reload() } }
+            return
+        }
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false; panel.prompt = "允许读取"
-        panel.message = "允许微信/企微连接器读取企业微信的本机数据目录"
-        panel.directoryURL = URL(fileURLWithPath: "\(HOME)/Library/Containers/com.tencent.WeWorkMac/Data")
+        panel.message = "点击右下角「允许读取」，授权微信/企微连接器读取 QQ 本地数据目录"
+        panel.directoryURL = URL(fileURLWithPath: qqBridge.qqContainer)
+        if panel.runModal() == .OK, let url = panel.url {
+            qqBridge.saveBookmark(for: url)
+            let res2 = qqBridge.syncMirrorOnce()
+            if res2.ok {
+                UserDefaults.standard.set(true, forKey: "QQMirrorEnabled")
+                qqBridge.startBackgroundMirror()
+                Task { _ = await clientRequest("qq", "retry"); _ = await MainActor.run { self.web.reload() } }
+                return
+            }
+        }
+        let alert = NSAlert()
+        alert.messageText = "需要开启「完全磁盘访问权限」"
+        alert.informativeText = "macOS 限制了读取 QQ 沙盒容器。点击「打开系统设置」后，只需打开「微信/企微连接器」这一个开关（无需添加 Python 或命令行工具），回来点刷新即可。"
+        alert.addButton(withTitle: "打开系统设置"); alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(u)
+        }
+    }
+
+    func startQQOneClickWizard() {
+        mode = "qq"
+        bootLines = []; bootNeed = nil; bootExtra = []
+        qqPendingAccount = nil; qqPendingDBPath = nil
+        upsertStep(id: "perm", status: "run", text: "正在检测并申请 QQ 本地数据目录读取权限…")
+        showProgress(title: "一键连接 QQ")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            var mirror = self.qqBridge.syncMirrorOnce()
+            if mirror.permissionDenied {
+                // Trigger NSOpenPanel once on main thread so user can approve with a single click
+                let sem = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false; panel.canChooseDirectories = true
+                    panel.allowsMultipleSelection = false; panel.prompt = "允许读取"
+                    panel.message = "请点击右下角「允许读取」授权读取 QQ 本地数据目录"
+                    panel.directoryURL = URL(fileURLWithPath: self.qqBridge.qqContainer)
+                    if panel.runModal() == .OK, let url = panel.url {
+                        self.qqBridge.saveBookmark(for: url)
+                    }
+                    sem.signal()
+                }
+                sem.wait()
+                mirror = self.qqBridge.syncMirrorOnce()
+            }
+
+            if mirror.permissionDenied {
+                DispatchQueue.main.async {
+                    self.upsertStep(id: "perm", status: "warn", text: "等待授权读取 QQ 数据目录")
+                    self.bootNeed = ("qq_perm", "请在弹出的系统设置中仅打开「微信/企微连接器」这一个开关（无需配置 Python 或其他工具），打开后点击下方「我已开启，继续」。")
+                    self.showProgress(title: "一键连接 QQ", actions: [
+                        ("打开系统隐私设置", "open_qq_privacy"),
+                        ("我已开启，继续", "qq_wizard_continue"),
+                        ("返回设置", "qq_wizard_back"),
+                    ])
+                }
+                return
+            }
+
+            guard mirror.ok, let acc = mirror.accountHash, let mdir = mirror.mirrorDir else {
+                DispatchQueue.main.async {
+                    self.upsertStep(id: "perm", status: "fail", text: mirror.detail)
+                    self.showProgress(title: "一键连接 QQ", error: true, actions: [
+                        ("重试", "qq_wizard_continue"), ("返回设置", "qq_wizard_back"),
+                    ])
+                }
+                return
+            }
+
+            UserDefaults.standard.set(true, forKey: "QQMirrorEnabled")
+            self.qqBridge.startBackgroundMirror()
+            let dbPath = "\(mdir)/nt_msg.db"
+            let root = platformRoot()
+
+            DispatchQueue.main.async {
+                self.upsertStep(id: "perm", status: "ok", text: "已获得 QQ 数据读取权限并建立本地只读镜像")
+                self.upsertStep(id: "key", status: "run", text: "正在检查系统钥匙串中的 QQ 数据库密钥…")
+                self.showProgress(title: "一键连接 QQ")
+            }
+
+            if self.qqBridge.hasValidSavedKey(accountHash: acc, dbPath: dbPath, root: root)
+                || self.qqBridge.verifyKey("", dbPath: dbPath, root: root) != nil {
+                Task {
+                    _ = await self.clientRequest("qq", "retry")
+                    await MainActor.run {
+                        self.upsertStep(id: "key", status: "ok", text: "密钥校验通过，QQ 已连接！")
+                        self.showProgress(title: "QQ 已就绪")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            self.ready = true; self.load("/settings")
+                        }
+                    }
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.upsertStep(id: "key", status: "ok", text: "首次连接需提取一次 QQ 数据库密钥（存入钥匙串后自动复用）")
+                self.upsertStep(id: "prep", status: "run", text: "正在准备临时 QQ 副本（不修改官方 QQ、不关 SIP）…")
+                self.showProgress(title: "一键连接 QQ")
+            }
+
+            let prep = self.qqBridge.prepareTemporaryQQ(root: root)
+            guard prep.ok else {
+                DispatchQueue.main.async {
+                    self.upsertStep(id: "prep", status: "fail", text: prep.detail)
+                    self.showProgress(title: "一键连接 QQ", error: true, actions: [
+                        ("重试", "qq_wizard_continue"), ("返回设置", "qq_wizard_back"),
+                    ])
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.qqPendingAccount = acc
+                self.qqPendingDBPath = dbPath
+                self.upsertStep(id: "prep", status: "ok", text: prep.detail)
+                self.bootNeed = ("qq_quit", "即将正常退出当前 QQ 并启动临时副本自动捕获密钥（如弹出 QQ 登录确认请点登录），完成后将自动恢复官方 QQ。")
+                self.showProgress(title: "一键连接 QQ", actions: [
+                    ("退出 QQ 并自动取钥", "qq_wizard_capture"),
+                    ("取消并返回", "qq_wizard_back"),
+                ])
+            }
+        }
+    }
+
+    func confirmAndRunQQCapture() {
+        guard let acc = qqPendingAccount, let dbPath = qqPendingDBPath else {
+            startQQOneClickWizard(); return
+        }
+        bootNeed = nil
+        upsertStep(id: "capture", status: "run", text: "正在正常退出官方 QQ…")
+        showProgress(title: "一键连接 QQ")
+
+        gracefulClientQuit("qq") { [weak self] success in
+            guard let self = self else { return }
+            guard success else {
+                self.upsertStep(id: "capture", status: "fail", text: "官方 QQ 未在 15 秒内退出，请手动退出 QQ 后点重试")
+                self.showProgress(title: "一键连接 QQ", error: true, actions: [
+                    ("我已退出，继续取钥", "qq_wizard_capture"), ("返回设置", "qq_wizard_back"),
+                ])
+                return
+            }
+            self.upsertStep(id: "capture", status: "run", text: "正在启动临时 QQ 副本并挂载密钥监听…")
+            self.showProgress(title: "一键连接 QQ")
+            let root = platformRoot()
+            self.qqBridge.captureKeyInApp(accountHash: acc, dbPath: dbPath, root: root, onStatus: { [weak self] msg in
+                self?.upsertStep(id: "capture", status: "run", text: msg)
+                self?.showProgress(title: "一键连接 QQ")
+            }, completion: { [weak self] ok, detail in
+                guard let self = self else { return }
+                if ok {
+                    self.upsertStep(id: "capture", status: "ok", text: detail)
+                    self.upsertStep(id: "restore", status: "run", text: "正在恢复官方 QQ 并同步消息快照…")
+                    self.showProgress(title: "一键连接 QQ")
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/QQ.app"))
+                    Task {
+                        _ = await self.clientRequest("qq", "retry")
+                        await MainActor.run {
+                            self.upsertStep(id: "restore", status: "ok", text: "官方 QQ 已恢复运行，连接完成！")
+                            self.showProgress(title: "QQ 已连接")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                self.ready = true; self.load("/settings")
+                            }
+                        }
+                    }
+                } else {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/QQ.app"))
+                    self.upsertStep(id: "capture", status: "fail", text: detail)
+                    self.showProgress(title: "捕获未完成", error: true, actions: [
+                        ("重试取钥", "qq_wizard_capture"), ("返回设置", "qq_wizard_back"),
+                    ])
+                }
+            })
+        }
+    }
+
+    func allowClientDirectory(_ source: String) {
+        let meta = clientMeta(source)
+        let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false; panel.prompt = "允许读取"
+        panel.message = "允许微信/企微连接器读取 \(meta.label) 的本机数据目录"
+        panel.directoryURL = URL(fileURLWithPath: meta.container)
         if panel.runModal() == .OK, let url = panel.url {
             _ = url.startAccessingSecurityScopedResource()
-            Task { _ = await wecomRequest("retry"); _ = await MainActor.run { self.web.reload() } }
+            Task { _ = await clientRequest(source, "retry"); _ = await MainActor.run { self.web.reload() } }
         }
     }
 }

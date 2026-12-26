@@ -22,8 +22,8 @@ async function check(source, server) {
   };
   const copied = [];
   const info = {source, server_name: server, enabled: false,
-    stdio: {command: "/fixture/reader", args: source === "wecom" ? ["--source", "wecom"] : ["mcp"], env: {}},
-    http: {url: source === "wecom" ? "http://127.0.0.1:8088/mcp/wecom" : "http://127.0.0.1:5678/mcp", auth: "fixture"},
+    stdio: {command: "/fixture/reader", args: source === "personal" ? ["mcp"] : ["--source", source], env: {}},
+    http: {url: source === "personal" ? "http://127.0.0.1:5678/mcp" : `http://127.0.0.1:8088/mcp/${source}`, auth: "fixture"},
     tools: []};
   const status = {reader_bin_exists: true, tools: [
     {id: "doubao-work", label: "豆包工作", detected: true, manual: true, registered: false}]};
@@ -52,5 +52,6 @@ async function check(source, server) {
 (async () => {
   await check("personal", "wechat-reader");
   await check("wecom", "wecom-reader");
-  console.log("PASS: both copy buttons preserve personal and enterprise MCP service identity");
+  await check("qq", "qq-reader");
+  console.log("PASS: all copy buttons preserve personal, enterprise, and QQ MCP service identity");
 })().catch(error => {console.error(error); process.exitCode = 1;});

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..settings import settings
 
-SOURCES = {"personal": "个人微信", "wecom": "企业微信"}
+SOURCES = {"personal": "个人微信", "wecom": "企业微信", "qq": "QQ"}
 current_source = contextvars.ContextVar("chat_source", default=None)
 revision = 0
 
@@ -24,7 +24,9 @@ def config():
     except (OSError, ValueError):
         data = {}
     return {"active": data.get("active") if data.get("active") in SOURCES else "personal",
-            "mcp": {"personal": True, "wecom": bool((data.get("mcp") or {}).get("wecom", False))}}
+            "mcp": {"personal": True,
+                    "wecom": bool((data.get("mcp") or {}).get("wecom", False)),
+                    "qq": bool((data.get("mcp") or {}).get("qq", False))}}
 
 
 def save(data):
@@ -74,6 +76,9 @@ class FixedReader:
         if self.source == "wecom":
             from .wecom import wecom
             return wecom
+        if self.source == "qq":
+            from .qq import qq
+            return qq
         from ..reader_client import personal_reader
         return personal_reader
 
@@ -83,13 +88,13 @@ class FixedReader:
         request_account = self.account_id
         if not request_account and path != "/api/status":
             request_account = account(await self.adapter().get_json("/api/status"))
-        if self.account_id and self.source == "wecom":
+        if self.account_id and self.source in ("wecom", "qq"):
             params["_account"] = self.account_id
         if self.account_id and self.source == "personal":
             st = await self.adapter().get_json("/api/status")
             if account(st) != self.account_id:
                 raise ReaderError(409, "个人微信账号已变化，已取消本次读取")
-        if request_account and self.source == "wecom":
+        if request_account and self.source in ("wecom", "qq"):
             params["_account"] = request_account
         data = await self.adapter().get_json(path, params)
         st = data if path == "/api/status" else await self.adapter().get_json("/api/status")

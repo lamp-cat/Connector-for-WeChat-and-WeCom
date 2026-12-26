@@ -22,11 +22,22 @@ if command -v go >/dev/null 2>&1; then
   (cd "$REPO/wechat-realtime-reader" && go build -o bin/wechat-reader ./cmd/wechat-reader &&
     go build -o bin/wecom-reader ./cmd/wecom-reader)
 fi
+APP_PREBUILT="/Applications/微信-企微连接器.app/Contents/Resources/payload/wechat-realtime-reader/bin"
+mkdir -p "$REPO/wechat-realtime-reader/bin"
+for bin_name in wechat-reader wecom-reader; do
+  if [[ ! -x "$REPO/wechat-realtime-reader/bin/$bin_name" && -x "$APP_PREBUILT/$bin_name" ]]; then
+    cp "$APP_PREBUILT/$bin_name" "$REPO/wechat-realtime-reader/bin/$bin_name"
+    chmod +x "$REPO/wechat-realtime-reader/bin/$bin_name"
+  fi
+done
 [[ -x "$REPO/wechat-realtime-reader/bin/wechat-reader" ]] || { echo "缺少读取器，请安装 Go 并构建"; exit 1; }
 [[ -x "$REPO/wechat-realtime-reader/bin/wecom-reader" ]] || { echo "缺少企业微信读取器，请安装 Go 并构建"; exit 1; }
-swiftc -O -target arm64-apple-macos13.0 -framework Cocoa -framework WebKit src/main.swift -o "$BUILD/$EXECUTABLE"
+swiftc -O -target arm64-apple-macos13.0 -framework Cocoa -framework WebKit -framework CryptoKit src/main.swift src/QQBridge.swift -o "$BUILD/$EXECUTABLE"
 swiftc -O -target arm64-apple-macos13.0 -framework Security "$REPO/setup/wecom-keychain.swift" -o "$REPO/setup/wecom-keychain"
 swiftc -O -target arm64-apple-macos13.0 "$REPO/setup/wecom-runtime.swift" -o "$REPO/setup/wecom-runtime"
+clang -O3 -Wall -Wextra "$REPO/setup/qq-decrypt.c" -o "$REPO/setup/qq-decrypt"
+swiftc -O -target arm64-apple-macos13.0 -framework Security "$REPO/setup/qq-keychain.swift" -o "$REPO/setup/qq-keychain"
+swiftc -O -target arm64-apple-macos13.0 "$REPO/setup/qq-runtime.swift" -o "$REPO/setup/qq-runtime"
 
 echo "==> icon"
 swiftc -O src/makeicon.swift -o "$BUILD/makeicon"
@@ -59,10 +70,19 @@ PLIST
 
 echo "==> frida-inject (official 17.25.2, sha256-verified; bundled so key capture needs no pip/network)"
 FRIDA_VENDOR="$PAYLOAD_SRC/wechat-realtime-reader/skills/wechat-db-keys/vendor/frida"
-if [[ -n "${WD_FRIDA_XZ_DIR:-}" ]]; then
-  python3 "$FRIDA_VENDOR/fetch.py" --arch all --from "$WD_FRIDA_XZ_DIR"
-else
-  python3 "$FRIDA_VENDOR/fetch.py" --arch all
+APP_FRIDA="/Applications/微信-企微连接器.app/Contents/Resources/payload/wechat-realtime-reader/skills/wechat-db-keys/vendor/frida"
+for a in arm64 x86_64; do
+  if [[ ! -x "$FRIDA_VENDOR/frida-inject-$a" && -x "$APP_FRIDA/frida-inject-$a" ]]; then
+    cp "$APP_FRIDA/frida-inject-$a" "$FRIDA_VENDOR/frida-inject-$a"
+    chmod +x "$FRIDA_VENDOR/frida-inject-$a"
+  fi
+done
+if [[ ! -x "$FRIDA_VENDOR/frida-inject-arm64" || ! -x "$FRIDA_VENDOR/frida-inject-x86_64" ]]; then
+  if [[ -n "${WD_FRIDA_XZ_DIR:-}" ]]; then
+    python3 "$FRIDA_VENDOR/fetch.py" --arch all --from "$WD_FRIDA_XZ_DIR"
+  else
+    python3 "$FRIDA_VENDOR/fetch.py" --arch all
+  fi
 fi
 for a in arm64 x86_64; do [[ -x "$FRIDA_VENDOR/frida-inject-$a" ]] || { echo "missing frida-inject-$a"; exit 1; }; done
 
@@ -89,6 +109,9 @@ mkdir -p "$P/setup"
 cp "$PAYLOAD_SRC/setup/"*.sh "$P/setup/"
 cp "$PAYLOAD_SRC/setup/"*.py "$PAYLOAD_SRC/setup/wecom-keychain" "$PAYLOAD_SRC/setup/wecom-keychain.swift" "$P/setup/"
 cp "$PAYLOAD_SRC/setup/wecom-runtime" "$PAYLOAD_SRC/setup/wecom-runtime.swift" "$P/setup/"
+cp "$PAYLOAD_SRC/setup/qq-decrypt" "$PAYLOAD_SRC/setup/qq-decrypt.c" "$P/setup/"
+cp "$PAYLOAD_SRC/setup/qq-keychain" "$PAYLOAD_SRC/setup/qq-keychain.swift" "$P/setup/"
+cp "$PAYLOAD_SRC/setup/qq-runtime" "$PAYLOAD_SRC/setup/qq-runtime.swift" "$P/setup/"
 chmod +x "$P/setup/"*.sh
 
 echo "==> sign (ad-hoc)"

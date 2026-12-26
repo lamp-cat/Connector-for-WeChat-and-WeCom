@@ -59,7 +59,8 @@
     try { render(await api("GET", "/api/agents")); } catch (e) { say(e.message, "err"); }
     try {
       info = await api("GET", "/api/mcp-info");
-      $("wecomMcpAccess").classList.toggle("hidden", info.source !== "wecom");
+      const isolated = info.source === "wecom" || info.source === "qq";
+      $("wecomMcpAccess").classList.toggle("hidden", !isolated);
       $("wecomMcpEnabled").checked = !!info.enabled;
       const dl = $("mcpInfo"); dl.textContent = "";
       const add = (k, v) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; dl.append(dt, dd); };
@@ -85,30 +86,32 @@
   $("btnAgAll").onclick = () => act("register", null);
   $("wecomMcpEnabled").onchange = async () => {
     const enabled = $("wecomMcpEnabled").checked;
-    if (enabled && !confirm("允许 MCP 工具读取企业微信快照中的聊天文本？此授权固定为企业微信，不随浮窗切换。")) {
+    const label = info && info.source === "qq" ? "QQ" : "企业微信";
+    if (enabled && !confirm(`允许 MCP 工具读取${label}快照中的聊天文本？此授权固定为${label}，不随浮窗切换。`)) {
       $("wecomMcpEnabled").checked = false; return;
     }
     try {
       await api("PUT", "/api/mcp/access", {enabled, confirm:enabled});
-      say(enabled ? "企业微信 MCP 已授权，可接入 Agent。" : "企业微信 MCP 已关闭，已有令牌已撤销。", "ok");
+      say(enabled ? `${label} MCP 已授权，可接入 Agent。` : `${label} MCP 已关闭，已有令牌已撤销。`, "ok");
       await load();
     } catch (e) { say(e.message, "err"); }
   };
   $("btnAgRefresh").onclick = load;
   async function copyStdio() {
     if (!info) return;
-    const name = info.server_name || (info.source === "wecom" ? "wecom-reader" : "wechat-reader");
+    const name = info.server_name || (info.source === "wecom" ? "wecom-reader" : info.source === "qq" ? "qq-reader" : "wechat-reader");
     const j = { mcpServers: { [name]: { command: info.stdio.command, args: info.stdio.args, env: info.stdio.env } } };
     await copy(JSON.stringify(j, null, 2)); say("已复制 stdio 配置（不含令牌）。", "ok");
   }
   function renderDoubaoGuide() {
     if (!info) return;
-    const enterprise = info.source === "wecom";
-    $("doubaoSource").textContent = enterprise ? "企业微信" : "个人微信";
+    const isolated = info.source === "wecom" || info.source === "qq";
+    const label = info.source === "wecom" ? "企业微信" : info.source === "qq" ? "QQ" : "个人微信";
+    $("doubaoSource").textContent = label;
     $("doubaoEndpoint").textContent = info.http.url;
     $("doubaoServer").textContent = info.server_name;
-    $("doubaoAccessNote").textContent = enterprise && !info.enabled
-      ? "企业微信 MCP 尚未授权，请先开启上方独立授权开关。"
+    $("doubaoAccessNote").textContent = isolated && !info.enabled
+      ? `${label} MCP 尚未授权，请先开启上方独立授权开关。`
       : "连接配置不含令牌；只有客户端成功连接并能列出工具后，才算完成接入。";
   }
   async function showDoubaoGuide() {

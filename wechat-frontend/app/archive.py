@@ -596,21 +596,21 @@ class ArchiveManager:
             page = await self._fetch_msgs(raw, lower)
             msgs = page.get("messages") or []
             added += self._insert_page(db, cid, msgs, copy_flag)
-            top = page.get("next_after") if self.source == "wecom" else max([int(m.get("seq") or 0) for m in msgs] or [0])
+            top = page.get("next_after") if self.source in ("wecom", "qq") else max([int(m.get("seq") or 0) for m in msgs] or [0])
             db.execute("UPDATE sync_state SET last_seq=?, backfill_before=?, backfill_done=?, last_activity=? WHERE conversation_id=?",
                        (top, page.get("next_before") if page.get("has_more") else None,
                         0 if page.get("has_more") else 1, activity, cid))
             db.commit()
-        elif activity != (st["last_activity"] or "") or self._force or self.source == "wecom":
+        elif activity != (st["last_activity"] or "") or self._force or self.source in ("wecom", "qq"):
             # incremental: everything newer than last_seq (page back until the gap is filled)
-            last = st["last_seq"] if self.source == "wecom" else int(st["last_seq"] or 0)
+            last = st["last_seq"] if self.source in ("wecom", "qq") else int(st["last_seq"] or 0)
             before = None
             top = last
             while True:
                 page = await self._fetch_msgs(raw, lower, before=before, after=last)
                 msgs = page.get("messages") or []
                 added += self._insert_page(db, cid, msgs, copy_flag)
-                if self.source == "wecom":
+                if self.source in ("wecom", "qq"):
                     if before is None:
                         top = page.get("next_after") or top
                 else:

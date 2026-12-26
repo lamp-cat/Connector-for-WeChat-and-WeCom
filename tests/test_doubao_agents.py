@@ -4,10 +4,11 @@ import httpx
 import pytest
 
 from app import agent_register as personal, main
+from app.qq_agent_register import implementation as qq_impl
 from app.wecom_agent_register import implementation as enterprise
 
 
-@pytest.mark.parametrize("implementation", [personal, enterprise])
+@pytest.mark.parametrize("implementation", [personal, enterprise, qq_impl])
 def test_doubao_is_detected_without_claiming_registered(isolated, monkeypatch, implementation):
     monkeypatch.setenv("WD_AGENT_HOME", str(isolated.home))
     support = isolated.home / "Library/Application Support/DoubaoWork"
@@ -18,7 +19,7 @@ def test_doubao_is_detected_without_claiming_registered(isolated, monkeypatch, i
     assert row["registered"] is False and row["managed"] is False
 
 
-@pytest.mark.parametrize("implementation", [personal, enterprise])
+@pytest.mark.parametrize("implementation", [personal, enterprise, qq_impl])
 def test_doubao_register_never_creates_an_unverified_config(isolated, monkeypatch, implementation):
     monkeypatch.setenv("WD_AGENT_HOME", str(isolated.home))
     support = isolated.home / "Library/Application Support/DoubaoWork"
@@ -33,7 +34,7 @@ def test_doubao_register_never_creates_an_unverified_config(isolated, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source,server", [("personal", "wechat-reader"), ("wecom", "wecom-reader")])
+@pytest.mark.parametrize("source,server", [("personal", "wechat-reader"), ("wecom", "wecom-reader"), ("qq", "qq-reader")])
 async def test_doubao_connection_info_keeps_source_identity(readers, source, server):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test",
                                 headers={"Authorization": "Bearer test-gateway-credential"}) as client:

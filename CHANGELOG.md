@@ -1,5 +1,22 @@
 # 更新日志
 
+## v2.1.0-dev — 2026-12-26
+
+### 新增 QQ（QQNT）本地只读消息源
+- 在同一原生 App、浮窗、设置页、AI 总结/草稿、只读 MCP 与消息归档中新增第三来源 **QQ（`qq`）**，全程只读、无发送通道。
+- **原生 SQLCipher 4 解密与钥匙串 helper**：新增 `setup/qq-decrypt.c`（基于 macOS CommonCrypto，支持 1024 字节 `QQ_NT DB` 头部、WAL 事务帧合并、KDF/HMAC/迭代参数自动探测及 SQLite 预分配全零尾页处理）和 `setup/qq-keychain.swift`（通过管道安全读写系统钥匙串 `local.QQCompanion.database`，无外部 Python 加密依赖）。
+- **App 内一站式权限与取钥向导**：新增 `app/src/QQBridge.swift`，由 App 自身直接申请 QQ 容器目录权限并通过 APFS 写时复制维护本地只读镜像（`~/Library/Application Support/QQCompanion/Mirror/`），解决 macOS 容器 TCC 对后台 Python 进程的拦截；首次连接支持使用临时签名 QQ 副本配合内置 `frida-inject` 捕获密钥、校验入库并自动恢复官方 QQ，不修改官方安装、不关闭 SIP。
+- **QQNT 7.x 数据解析**：新增 `qq_engine.py` 与 `qq_protobuf.py`，支持 QQ 7.0.6（55723）数字列 schema（`nt_msg.db` / `group_info.db` / `profile_info.db`）、群聊与私聊区分、群成员与备注映射，以及文本、图片/文件占位、表情、引用回复、卡片与系统提示解析。
+- **隔离 MCP 与归档**：新增 `qq-reader` 只读 MCP（`http://127.0.0.1:8088/mcp/qq` 与 `mcp_stdio.py --source qq`，独立令牌 `~/.config/wechat-frontend/mcp/qq-token` 与独立授权开关）及 `~/MessageArchive/qq/<账号哈希>/` SQLite + Markdown 归档。
+
+### 新增窗口关闭隐藏 Dock 图标开关（Clash Verge 风格）
+- 点击主窗口左上角红叉（或 `Cmd+W`）时默认隐藏程序坞（Dock）运行图标、仅保留右上角菜单栏图标与后台服务；重新打开窗口时自动恢复 Dock 图标。
+- 在「设置 → 窗口与程序坞（Dock）」及右上角菜单栏同步提供开关，用户可按需选择隐藏或常驻 Dock；配置持久化于 `/api/ui-config`（`hide_dock_on_close`）并与旧配置默认项安全合并，同时为设置页静态资源添加防缓存头。
+
+### 验证
+- 已在 Apple Silicon macOS 上通过 QQ 7.0.6（55723）实机一键连接、取钥、三库及 WAL 解密与真实群聊消息读取验证。
+- 通过 `tests/test_qq.py`（9 项）、`tests/test_unified.py`、`tests/test_doubao_agents.py`、`tests/verify_delivery.py`（48 个打包源文件校验）及 AppKit Dock 策略切换验证。
+
 ## v2.0.3-dev — 2026-11-23
 
 - 产品统一命名为「微信/企微连接器」，更新原生窗口、菜单、登录页、浮窗、权限提示和归档说明。

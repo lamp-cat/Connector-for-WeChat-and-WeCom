@@ -56,7 +56,7 @@
   function fill(sum) {
     cfg = sum.config;
     effectiveDir = sum.effective_dir || cfg.archive_dir;
-    $("arcMedia").disabled = sum.source === "wecom";
+    $("arcMedia").disabled = sum.source !== "personal";
     $("arcEnabled").checked = !!cfg.enabled;
     for (const r of document.querySelectorAll('input[name="arcMode"]')) r.checked = r.value === cfg.mode;
     selected = new Set(cfg.selected_chats || []);
@@ -64,15 +64,16 @@
     $("arcDir").disabled = !!cfg.enabled;
     $("arcBackfill").checked = !!cfg.backfill_history;
     $("arcDays").value = cfg.backfill_days || 0;
-    $("arcMedia").checked = sum.source !== "wecom" && cfg.copy_media !== false;
-    if (sum.source === "wecom") rowsNotice();
+    $("arcMedia").checked = sum.source === "personal" && cfg.copy_media !== false;
+    if (sum.source === "wecom" || sum.source === "qq") rowsNotice(sum.source);
     $("arcInterval").value = cfg.interval_sec || 15;
     togglePicker();
     renderStatus(sum);
   }
 
-  function rowsNotice() {
-    say("企业微信当前归档文本、结构化消息信息及未解析提示；成员与媒体本体尚未接入。", "");
+  function rowsNotice(src) {
+    const label = src === "qq" ? "QQ" : "企业微信";
+    say(`${label} 当前归档文本及结构化消息信息；成员与媒体本体尚未接入。`, "");
   }
 
   function renderList() {

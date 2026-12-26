@@ -4,13 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>应用设置</title>
-  <link rel="stylesheet" href="/static/settings.css?v=3" />
+  <link rel="stylesheet" href="/static/settings.css?v=215dock" />
 </head>
 <body>
   <!-- Settings only. Receive-only app: there is no send action anywhere. -->
   <header class="top">
     <strong>应用设置</strong>
-    <select data-source-picker aria-label="设置的数据来源"><option value="personal">个人微信</option><option value="wecom">企业微信</option></select>
+    <select data-source-picker aria-label="设置的数据来源"><option value="personal">个人微信</option><option value="wecom">企业微信</option><option value="qq">QQ</option></select>
     <nav>
       <a href="/sidebar">← 返回浮窗</a>
     </nav>
@@ -18,6 +18,12 @@
 
   <main>
     <p class="muted">当前来源：<b data-source-label></b>。AI 服务共用；MCP 和归档按来源分别设置。</p>
+    <section class="card" id="windowCard">
+      <h2>窗口与程序坞（Dock） <span id="dockBadge" class="badge">…</span></h2>
+      <label class="switch"><input type="checkbox" id="hideDockOnClose" /> 关闭主窗口后隐藏程序坞（Dock）图标，仅保留右上角菜单栏图标</label>
+      <p class="muted tiny">默认开启：点击主窗口左上角红色关闭按钮后自动隐藏程序坞图标，仅保留右上角菜单栏图标与后台服务；若希望图标常驻程序坞，取消勾选即可（右上角菜单栏也可随时切换）。</p>
+      <div id="windowMsg" class="msg"></div>
+    </section>
     <section class="card" id="aiCard">
       <h2>AI 服务 <span id="aiBadge" class="badge">…</span></h2>
       <p class="muted">用于「历史总结」和「回复建议」。兼容任意 OpenAI 格式接口。只生成草稿，永远不会自动发送。</p>
@@ -125,9 +131,9 @@
 
     <section class="card" id="agentsCard">
       <h2>Agent 工具接入（MCP） <span id="agBadge" class="badge">…</span></h2>
-      <label id="wecomMcpAccess" class="switch hidden"><input type="checkbox" id="wecomMcpEnabled" /> 允许 MCP 读取企业微信（单独授权）</label>
-      <p class="muted">个人微信沿用 <code>wechat-reader</code> 自动接入；企业微信以 <code>wecom-reader</code> 单独接入。
-        企业微信需先开启授权，再点击下方接入按钮。两个来源均只读、没有发送能力，配置里不含令牌。</p>
+      <label id="wecomMcpAccess" class="switch hidden"><input type="checkbox" id="wecomMcpEnabled" /> 允许 MCP 读取当前来源（单独授权）</label>
+      <p class="muted">个人微信沿用 <code>wechat-reader</code> 自动接入；企业微信以 <code>wecom-reader</code>、QQ 以 <code>qq-reader</code> 单独接入。
+        企业微信与 QQ 需先开启授权，再点击下方接入按钮。各来源均只读、没有发送能力，配置里不含令牌。</p>
       <div id="agList" class="picklist"></div>
       <div class="row btns">
         <button type="button" class="btn primary" id="btnAgAll">接入全部已检测到的工具</button>
@@ -210,12 +216,12 @@
 
     <section class="card">
       <h2>关于</h2>
-      <p class="muted">只读：本应用读取个人微信或企业微信的本机快照并展示，<b>没有任何发送消息的功能</b>。AI 只生成总结和草稿，需要你在对应客户端手动回复。</p>
+      <p class="muted">只读：本应用读取个人微信、企业微信和 QQ 的本机快照并展示，<b>没有任何发送消息的功能</b>。AI 只生成总结和草稿，需要你在对应客户端手动回复。</p>
     </section>
   </main>
 
-  <script src="/static/sources.js?v=2unified"></script>
-  <script src="/static/settings.js?v=2unified"></script>
+  <script src="/static/sources.js?v=215dock"></script>
+  <script src="/static/settings.js?v=215dock"></script>
   <script src="/static/settings-archive.js?v=1"></script>
   <script src="/static/settings-agents.js?v=1"></script>
 </body>

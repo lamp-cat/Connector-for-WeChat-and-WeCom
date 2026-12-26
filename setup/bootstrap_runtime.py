@@ -31,9 +31,16 @@ def main():
     step("runtime", "run", "准备个人微信 / 企业微信共用运行时")
     version = (payload / "VERSION").read_text().strip()
     installed = (root / "VERSION").read_text().strip() if (root / "VERSION").exists() else ""
-    updated = payload.resolve() != root.resolve() and installed != version
+    updated = payload.resolve() != root.resolve() and (
+        installed != version
+        or not (root / "wechat-frontend/app/sources/qq.py").is_file()
+        or not (root / "setup/qq-decrypt").is_file()
+    )
     if payload.resolve() != root.resolve() and (updated or not (root / "setup/wecom-keychain").is_file()
             or not (root / "setup/wecom-runtime").is_file()
+            or not (root / "setup/qq-decrypt").is_file()
+            or not (root / "setup/qq-keychain").is_file()
+            or not (root / "setup/qq-runtime").is_file()
             or not (root / "wechat-realtime-reader/bin/wecom-reader").is_file()):
         root.mkdir(parents=True, exist_ok=True)
         for name in ("wechat-realtime-reader", "wechat-frontend", "setup"):
@@ -47,6 +54,14 @@ def main():
     if not (root / "setup/wecom-runtime").is_file():
         run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0", str(root / "setup/wecom-runtime.swift"),
              "-o", str(root / "setup/wecom-runtime")])
+    if not (root / "setup/qq-decrypt").is_file():
+        run(["/usr/bin/clang", "-O3", "-Wall", "-Wextra", str(root / "setup/qq-decrypt.c"), "-o", str(root / "setup/qq-decrypt")])
+    if not (root / "setup/qq-keychain").is_file():
+        run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0", "-framework", "Security", str(root / "setup/qq-keychain.swift"),
+             "-o", str(root / "setup/qq-keychain")])
+    if not (root / "setup/qq-runtime").is_file():
+        run(["/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos13.0", str(root / "setup/qq-runtime.swift"),
+             "-o", str(root / "setup/qq-runtime")])
     if not (root / "wechat-realtime-reader/bin/wecom-reader").is_file():
         run(["go", "build", "-o", "bin/wecom-reader", "./cmd/wecom-reader"], cwd=root / "wechat-realtime-reader")
     print(f"@@root\t{root}", flush=True)

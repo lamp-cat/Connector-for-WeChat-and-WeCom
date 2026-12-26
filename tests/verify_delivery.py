@@ -34,6 +34,9 @@ artifacts = [DIST / "微信-企微连接器.dmg", DIST / f"WeChatWeComConnector-
              APP / "Contents/MacOS/WeChatWeComConnector",
              PAYLOAD / "setup/wecom-keychain",
              PAYLOAD / "setup/wecom-runtime",
+             PAYLOAD / "setup/qq-decrypt",
+             PAYLOAD / "setup/qq-keychain",
+             PAYLOAD / "setup/qq-runtime",
              PAYLOAD / "wechat-realtime-reader/bin/wechat-reader",
              PAYLOAD / "wechat-realtime-reader/bin/wecom-reader"]
 lines = []
